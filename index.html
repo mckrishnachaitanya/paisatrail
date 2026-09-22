@@ -7455,7 +7455,10 @@ async function computeAccountBalance(account){
     }
     if(isTransferEntry(e)){
       if(e.fromAccountId===account.id){
-        balance -= Number(e.amount); // money left this account
+        // A transfer OUT of a credit card is a cash advance — you're
+        // borrowing against it, so it increases what you owe, same
+        // direction as a purchase. For savings, money actually left.
+        balance += isCc ? Number(e.amount) : -Number(e.amount);
       }
       if(e.toAccountId===account.id){
         balance += isCc ? -Number(e.amount) : Number(e.amount); // CC: payment reduces outstanding

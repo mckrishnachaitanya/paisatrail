@@ -1,6 +1,15 @@
 {
-  "version": "3.57",
+  "version": "3.58",
   "releaseNotes": [
+    {
+      "version": "3.58",
+      "date": "2026-09-13",
+      "highlights": [
+        "Fixed: a transfer FROM a credit card (e.g. a cash advance into your bank account) was reducing the card's outstanding balance instead of increasing it — the exact opposite of what actually happens when you borrow against a card.",
+        "A transfer out of a credit card now correctly increases what you owe on it, the same direction as a regular purchase, while still correctly crediting the receiving account.",
+        "Paying off a credit card by transferring FROM savings is unaffected — that direction was already correct."
+      ]
+    },
     {
       "version": "3.57",
       "date": "2026-09-13",

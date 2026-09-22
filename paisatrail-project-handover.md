@@ -6,6 +6,15 @@ Android-installable PWA. Single `index.html`, vanilla JS/CSS, IndexedDB, no fram
 
 ## 1. What's built (all device-confirmed unless noted)
 
+**Transfer FROM a credit card (cash advance) computed backwards — fixed (v3.58, 2026-09-13, NOT device-tested yet — Playwright-verified only):** Krishna reported a transfer from his credit card into his bank account *reduced* the card's outstanding instead of increasing it — confirmed a real cash advance, not a misdirected bill payment.
+
+- **Root cause:** `computeAccountBalance`'s transfer handling special-cased credit cards on the "to" side (`isCc ? -amount : amount`, so a payment correctly reduces outstanding) but never on the "from" side — it always did a flat `balance -= amount`, correct for savings ("money left") but backwards for a CC, where a balance going down means *less* owed. Subtracting from a CC's "from" balance therefore reduced what Krishna owed, exactly the opposite of a cash advance actually increasing it — and the receiving savings account also went up, so both sides moved in the direction that inflates net worth.
+- **Fix:** the "from" branch now mirrors the "to" branch's `isCc` check, with the sign flipped — `isCc ? +amount : -amount` — since borrowing against a card is directionally the same as a purchase (increases outstanding), while money actually leaving a savings account is unchanged.
+- **Verified via Playwright, 3 scenarios:** (A) cash advance, CC opening ₹5,000 + savings ₹10,000, ₹2,000 transfer FROM cc TO savings → CC correctly rises to ₹7,000, savings correctly rises to ₹12,000; (B) regression — the original documented use case, paying a CC bill FROM savings (₹8,000 CC fully paid off from ₹20,000 savings) → still lands exactly on ₹0 outstanding / ₹12,000 savings, unaffected; (C) regression — plain savings-to-savings transfer, unaffected. Zero page errors. **Not yet exercised on-device** — ask Krishna to confirm his real cash advance now shows correctly next time he checks that card.
+
+---
+
+
 **Credit card overpayment ("in credit") display + Net Worth fix (v3.57, 2026-09-13, NOT device-tested yet — Playwright-verified only):** Krishna caught this from a real statement-matching check: paid ₹32,500 against a ₹29,150 outstanding, and the Accounts view still showed "Outstanding: ₹3,350" in red — indistinguishable from actually still owing ₹3,350, when in reality the card was now ₹3,350 *in credit* (the bank owes him).
 
 - **Root cause:** `computeAccountBalance` itself was already correct — a CC's balance going negative (`-3350`) correctly means overpaid. But every display site (`renderAccountsViewSheet`, `renderManageAccountsList`, `renderAccountsOnboardingList`) rendered CC balances via `Math.abs(bal)` with the label always "Outstanding" and the color always coral, regardless of sign — so a credit and a debt of the same size were visually identical.
