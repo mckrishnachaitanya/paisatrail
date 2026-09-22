@@ -7144,7 +7144,8 @@ async function renderAccountsOnboardingList(){
   const balances=await Promise.all(state.accounts.map(a=>computeAccountBalance(a)));
   state.accounts.forEach((a,i)=>{
     const icon = a.type==='cc' ? '💳' : '🏦';
-    const balLabel = a.type==='cc' ? 'Outstanding' : 'Balance';
+    const info=getAccountBalanceDisplay(a, balances[i]);
+    const label=info.label.charAt(0).toUpperCase()+info.label.slice(1);
     list.insertAdjacentHTML('beforeend', `
       <div style="display:flex;align-items:center;justify-content:space-between;
                   padding:12px 14px;background:var(--surface);border-radius:14px;margin-bottom:8px;">
@@ -7152,7 +7153,7 @@ async function renderAccountsOnboardingList(){
           <span style="font-size:20px;">${icon}</span>
           <div>
             <p style="font-size:13px;font-weight:600;color:var(--ink);">${esc(a.name)}</p>
-            <p style="font-size:11px;color:var(--muted);">${balLabel}: ${formatINR(Math.abs(balances[i]))}</p>
+            <p style="font-size:11px;color:var(--muted);">${label}: ${(info.showMinus?'-':'')}${formatINR(info.magnitude)}</p>
           </div>
         </div>
         <button type="button" data-onboardedit="${a.id}"
@@ -7390,16 +7391,15 @@ async function renderManageAccountsList(){
   list.innerHTML='';
   state.accounts.forEach((a,i)=>{
     const icon = a.type==='cc' ? '💳' : '🏦';
-    const bal=balances[i];
     const isCc=a.type==='cc';
-    const balLabel = isCc ? 'Outstanding' : 'Balance';
-    const balColor = isCc ? 'var(--coral)' : (bal<0?'var(--coral)':'var(--ink)');
+    const info=getAccountBalanceDisplay(a, balances[i]);
+    const label=info.label.charAt(0).toUpperCase()+info.label.slice(1);
     list.insertAdjacentHTML('beforeend', `
       <button type="button" class="settings-row" data-acctid="${a.id}" style="margin-bottom:8px;">
         <span class="settings-row-icon" style="background:${isCc?'rgba(255,107,91,.14)':'rgba(46,196,182,.14)'};">${icon}</span>
         <div class="settings-row-info">
           <p class="settings-row-title">${esc(a.name)}</p>
-          <span class="settings-row-sub">${balLabel}: ${formatINR(Math.abs(bal))}</span>
+          <span class="settings-row-sub" style="color:${info.color};">${label}: ${(info.showMinus?'-':'')}${formatINR(info.magnitude)}</span>
         </div>
         <span class="settings-row-chevron">›</span>
       </button>`);
@@ -7464,6 +7464,21 @@ async function computeAccountBalance(account){
   });
   return balance;
 }
+// Shared account-balance display logic (v3.57) — used by the Accounts view
+// sheet, Manage Accounts list, and onboarding list, so the credit-vs-debt
+// framing can't drift out of sync between them. For a credit card, a
+// NEGATIVE computed balance means the card is overpaid — money owed back TO
+// you, a genuinely good thing — so it's framed as "in credit" with a
+// positive color, rather than rendering identically to a real outstanding
+// debt of the same magnitude (which is exactly what happened before this
+// fix: CC balances were always shown via Math.abs() with no sign and always
+// colored coral, so a ₹3,350 credit and a ₹3,350 debt were indistinguishable).
+function getAccountBalanceDisplay(account, bal){
+  const isCc=account.type==='cc';
+  if(isCc && bal<0) return { label:'in credit', color:'var(--mint)', magnitude:Math.abs(bal), showMinus:false };
+  if(isCc) return { label:'outstanding', color:'var(--coral)', magnitude:bal, showMinus:false };
+  return { label:'balance', color: bal<0?'var(--coral)':'var(--ink)', magnitude:Math.abs(bal), showMinus: bal<0 };
+}
 async function renderAccountsViewSheet(){
   const list=document.getElementById('accounts-view-list'); list.innerHTML='';
   if(state.accounts.length===0){
@@ -7480,14 +7495,18 @@ async function renderAccountsViewSheet(){
   state.accounts.forEach((a,i)=>{
     const isCc=a.type==='cc';
     const bal=balances[i];
-    netWorth += isCc ? -Math.abs(bal) : bal;
+    // Net worth (v3.57 fix): a credit card's contribution must flip sign
+    // with its own balance — previously this always subtracted
+    // Math.abs(bal), so an OVERPAID card (a real asset) was still counted
+    // as a liability. -bal does the right thing either way: bal>=0 (real
+    // debt) subtracts it, bal<0 (credit) adds the magnitude back as an asset.
+    netWorth += isCc ? -bal : bal;
     const icon = isCc ? '💳' : '🏦';
-    const balLabel = isCc ? 'outstanding' : 'balance';
-    const balColor = isCc ? 'var(--coral)' : (bal<0 ? 'var(--coral)' : 'var(--ink)');
+    const info=getAccountBalanceDisplay(a, bal);
     // Balance is income-derived (masked): dual-span, CSS picks. The minus
     // for overdrawn savings accounts is only in the revealed representation
     // (masked shows plain ₹••••••, as before).
-    const balHTML = maskIncomeHTML(`${!isCc && bal<0 ? '-' : ''}${formatINR(Math.abs(bal))}`);
+    const balHTML = maskIncomeHTML(`${info.showMinus ? '-' : ''}${formatINR(info.magnitude)}`);
     list.insertAdjacentHTML('beforeend', `
       <button type="button" data-acctid="${a.id}" style="display:flex;align-items:center;justify-content:space-between;width:100%;text-align:left;
                   padding:14px 16px;background:var(--surface);border-radius:16px;margin-bottom:10px;">
@@ -7502,8 +7521,8 @@ async function renderAccountsViewSheet(){
         </div>
         <div style="text-align:right;display:flex;align-items:center;gap:8px;">
           <div>
-            <p style="font-family:var(--font-mono);font-size:14px;font-weight:700;color:${balColor};">${balHTML}</p>
-            <p style="font-size:10px;color:var(--muted);margin-top:2px;">${balLabel}</p>
+            <p style="font-family:var(--font-mono);font-size:14px;font-weight:700;color:${info.color};">${balHTML}</p>
+            <p style="font-size:10px;color:var(--muted);margin-top:2px;">${info.label}</p>
           </div>
           <span class="settings-row-chevron">›</span>
         </div>

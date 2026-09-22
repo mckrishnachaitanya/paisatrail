@@ -1,6 +1,15 @@
 {
-  "version": "3.56",
+  "version": "3.57",
   "releaseNotes": [
+    {
+      "version": "3.57",
+      "date": "2026-09-13",
+      "highlights": [
+        "Fixed: a credit card that's been overpaid (you paid more than the outstanding amount) was shown as still owing the difference, in the same red as a real balance — there was no way to tell an overpayment apart from a debt of the same size.",
+        "An overpaid credit card now shows \"In credit\" in a positive color, in Manage Accounts, the accounts sheet, and account setup — instead of a misleading \"Outstanding\" figure.",
+        "Fixed: Net Worth (in the Insights accounts sheet) was also affected — an overpaid card was still being subtracted as a debt instead of added back as credit. It now counts correctly either way."
+      ]
+    },
     {
       "version": "3.56",
       "date": "2026-09-13",
