@@ -2857,6 +2857,10 @@ const state = {
   refundsForEditingExpense:[],    // refund entries (type:'refund') linked to the expense currently open in Add/Edit; [] when adding a new expense or when the open expense has none
   newRefundAmount:null,           // amount typed into the in-progress "add a refund" form on the Refund opt-panel
   newRefundDate:null,             // date typed into the same form; defaults to today when the panel opens
+  splitReceiptsForEditingExpense:[], // split-repayment entries (type:'splitreceipt') linked to the expense open in Add/Edit; [] for new or old-style splits
+  newSplitReceiptAmount:null,     // amount typed into the in-progress "payment received" form of the Split panel
+  newSplitReceiptDate:null,       // date for the same form; defaults to today when the screen opens
+  newSplitReceiptAccountId:null,  // account the repayment landed in ('none' = cash / no account); null = resolve a default lazily
 };
 const pendingDeletes = {}; // id -> {expense, timer} — soft-deleted, removable via Undo
 
@@ -2965,6 +2969,9 @@ function deleteExpensesWithUndo(expenses, { onChange, onUndo } = {}){
 async function getRefundsByExpenseId(id){
   return (await DB.getExpensesByDateRange('0000-01-01','9999-12-31')).filter(e => !pendingDeletes[e.id] && isRefundEntry(e) && e.refundOf===id);
 }
+async function getSplitReceiptsByExpenseId(id){
+  return (await DB.getExpensesByDateRange('0000-01-01','9999-12-31')).filter(e => !pendingDeletes[e.id] && isSplitReceiptEntry(e) && e.splitOf===id);
+}
 let pendingCascadeDelete=null;
 // Single entry point for deleting an expense from anywhere in the app
 // (List, Home swipe, Add/Edit's delete button). Looks up linked refunds
@@ -2976,14 +2983,19 @@ let pendingCascadeDelete=null;
 // refund directly is always a plain, unconfirmed delete (see its own
 // listener), since reversing it just "un-reduces" the original's numbers.
 async function deleteExpenseCascading(expense, { onChange, onUndo } = {}){
-  const refunds = isExpenseEntry(expense) ? await getRefundsByExpenseId(expense.id) : [];
+  const refundsOnly = isExpenseEntry(expense) ? await getRefundsByExpenseId(expense.id) : [];
+  const receiptsOnly = isExpenseEntry(expense) ? await getSplitReceiptsByExpenseId(expense.id) : [];
+  const refunds = [...refundsOnly, ...receiptsOnly]; // "refunds" = every linked child entry (refunds + split repayments); name kept since confirmCascadeDelete just batches them
   if(refunds.length===0){
     deleteExpenseWithUndo(expense, { onChange, onUndo });
     return;
   }
   pendingCascadeDelete = { expense, refunds, onChange, onUndo };
+  const bits=[];
+  if(refundsOnly.length) bits.push(`${refundsOnly.length} linked refund${refundsOnly.length===1?'':'s'}`);
+  if(receiptsOnly.length) bits.push(`${receiptsOnly.length} split payment${receiptsOnly.length===1?'':'s'}`);
   document.getElementById('cascade-delete-confirm-sub').textContent =
-    `This will also delete ${refunds.length} linked refund${refunds.length===1?'':'s'}.`;
+    `This will also delete ${bits.join(' and ')}.`;
   document.getElementById('cascade-delete-confirm-overlay').classList.add('show');
 }
 function closeCascadeDeleteConfirm(){
@@ -3512,6 +3524,22 @@ async function renderHomeOverviewPanel(prefetched){
           </div>`);
         return;
       }
+      if(isSplitReceiptEntry(e)){
+        // Split repayment (v3.59): shown with no swipe-delete (deleting happens from the
+        // original expense's Split panel so its received-total stays in sync). data-refundof
+        // is reused as the "open the original on tap" hook the click listener already reads.
+        const rAcct=state.accounts.find(a=>a.id===e.accountId);
+        list.insertAdjacentHTML('beforeend', `
+          <div class="recent-row" data-id="${e.id}" data-refundof="${e.splitOf}">
+            <div class="recent-icon" style="background:rgba(46,196,182,0.14);">🤝</div>
+            <div class="recent-info">
+              <p class="recent-title">Split repayment</p>
+              <span class="recent-pm">${rAcct?esc(rAcct.name):'No account'}</span>
+            </div>
+            <span class="recent-amt" style="color:var(--mint);">+${formatINR(e.amount)}</span>
+          </div>`);
+        return;
+      }
       const isInc=isIncomeEntry(e);
       const cat=isInc ? state.incomeCategories.find(c=>c.id===e.incomeCategoryId) : state.categories.find(c=>c.id===e.categoryId);
       const amtClass=isInc ? 'recent-amt income-amt' : 'recent-amt';
@@ -3727,7 +3755,7 @@ async function getFilteredTransactions(){
   // Refunds (v3.42) count as "Expenses" for filtering purposes — they carry
   // the original expense's categoryId and are conceptually tied to it — but
   // they're always visible under 'all' regardless, same as everything else.
-  if(state.txnFilterType==='expense') list=list.filter(e=>isExpenseEntry(e) || isRefundEntry(e));
+  if(state.txnFilterType==='expense') list=list.filter(e=>isExpenseEntry(e) || isRefundEntry(e) || isSplitReceiptEntry(e));
   else if(state.txnFilterType==='income') list=list.filter(isIncomeEntry);
   else if(state.txnFilterType==='transfer') list=list.filter(isTransferEntry);
   else list=list.filter(e=>!isTransferEntry(e)); // 'all' — hide transfers by default
@@ -3819,7 +3847,7 @@ async function renderTransactions(){
   const parts=[];
   if(state.txnFilterSplitOnly){
     const unsettled=list.filter(e=>!e.splitSettled);
-    const pendingAmt=unsettled.reduce((s,e)=>s+Math.max(0,(e.splitTotal||0)-Number(e.amount)),0);
+    const pendingAmt=unsettled.reduce((s,e)=>s+Math.max(0,(e.splitTotal||0)-Number(e.amount)-(e.splitReceived||0)),0);
     const summaryText = unsettled.length>0
       ? `${unsettled.length} unsettled · ${formatINR(pendingAmt)} pending from others`
       : (list.length>0 ? 'All splits settled ✓' : '');
@@ -3879,6 +3907,20 @@ async function renderTransactions(){
           </div>`);
         return;
       }
+      if(isSplitReceiptEntry(e)){
+        const rAcct=state.accounts.find(a=>a.id===e.accountId);
+        const rCat=state.categories.find(c=>c.id===e.categoryId);
+        parts.push(`
+          <div class="recent-row" data-id="${e.id}" data-refundof="${e.splitOf}">
+            <div class="recent-icon" style="background:rgba(46,196,182,0.14);">🤝</div>
+            <div class="recent-info">
+              <p class="recent-title">Split repayment</p>
+              <span class="recent-pm">${rCat?esc(rCat.name)+' · ':''}${rAcct?esc(rAcct.name):'No account'} · tap to view original</span>
+            </div>
+            <span class="recent-amt" style="color:var(--mint);">+${formatINR(e.amount)}</span>
+          </div>`);
+        return;
+      }
       if(isTxfr){
         const fromAcct=state.accounts.find(a=>a.id===e.fromAccountId);
         const toAcct=state.accounts.find(a=>a.id===e.toAccountId);
@@ -3908,7 +3950,7 @@ async function renderTransactions(){
       let subtitle = isInc ? (cat?esc(cat.name):'Income') : esc(expensePaymentLabel(e));
       if(!isInc && state.txnFilterSplitOnly && e.splitTotal!=null){
         const withText = e.splitWith ? ` with ${esc(e.splitWith)}` : '';
-        subtitle = `${formatINR(e.splitTotal)} total${withText}${e.splitSettled?' · Settled':''}`;
+        subtitle = `${formatINR(e.splitTotal)} total${withText}${e.splitSettled?' · Settled':((e.splitReceived>0)?' · '+formatINR(e.splitReceived)+' received':'')}`;
       }
       parts.push(`
         <div class="recent-row" data-id="${e.id}">
@@ -7442,9 +7484,17 @@ async function computeAccountBalance(account){
   all.forEach(e=>{ if(isExpenseEntry(e)) expenseAccountById.set(e.id, e.accountId||null); });
   all.forEach(e=>{
     if(isExpenseEntry(e) && e.accountId===account.id){
-      balance += isCc ? Number(e.amount) : -Number(e.amount);
+      // Split (v3.59): a new-style split (splitAccountFull) charges the account the FULL
+      // bill — that's what the card/bank actually paid — while e.amount (your share) keeps
+      // driving budgets/insights. Old splits have no flag and keep charging just the share.
+      const charged = (e.splitAccountFull && e.splitTotal!=null) ? Number(e.splitTotal) : Number(e.amount);
+      balance += isCc ? charged : -charged;
     }
     if(isIncomeEntry(e) && e.accountId===account.id){
+      balance += isCc ? -Number(e.amount) : Number(e.amount);
+    }
+    if(isSplitReceiptEntry(e) && e.accountId===account.id){
+      // A colleague paying you back: money into savings, or outstanding reduced on a card.
       balance += isCc ? -Number(e.amount) : Number(e.amount);
     }
     if(isRefundEntry(e) && expenseAccountById.get(e.refundOf)===account.id){
@@ -7613,7 +7663,7 @@ function renderBulkAccountAcctRow(){
 async function renderBulkAccountList(){
   const list=document.getElementById('bulkaccount-list'); list.innerHTML='';
   const all=(await DB.getExpensesByDateRange('0000-01-01','9999-12-31'))
-    .filter(e=>!pendingDeletes[e.id] && !e.accountId)
+    .filter(e=>!pendingDeletes[e.id] && !e.accountId && !isSplitReceiptEntry(e))
     .sort((a,b)=>b.date.localeCompare(a.date));
   if(all.length===0){
     list.innerHTML='<p class="empty-hint">All transactions already have an account assigned.</p>';
@@ -8273,6 +8323,10 @@ function isReconEntry(e){ return !!e.isReconciliation; }
 // cancelled/returned purchase. Distinct from expense/income/transfer/recon —
 // see the dedicated "Refund" section below for the full model.
 function isRefundEntry(e){ return e.type==='refund'; }
+// Split repayment (v3.59): money a colleague paid back against a split expense.
+// Only ever touches account balances (see computeAccountBalance) — never counted
+// as income, expense, or in any analytics.
+function isSplitReceiptEntry(e){ return e.type==='splitreceipt'; }
 
 // Single-pass usage count per category, all-time — powers the "most-used
 // first" sort on the Add screen's category grid. Fetched once per Add-screen
@@ -8600,14 +8654,21 @@ function renderSplitArea(){
     const color = selected ? 'white' : 'var(--ink)';
     return `<button type="button" class="pay-chip" data-people="${n}" style="background:${bg};color:${color}">${n} people</button>`;
   }).join('');
-  // Settling only makes sense once a split expense actually exists — a
-  // brand-new, unsaved entry has nothing to settle yet.
-  const showSettled = !!state.editingExpenseId;
-  const settledHTML = showSettled ? `
+  // Two models (v3.59): new-style splits (account charged the full bill) settle via
+  // recorded repayments; old-style splits (no account, or logged before v3.59) keep the
+  // manual "Mark as settled" toggle. Settling only makes sense once the split is saved.
+  const fullMode = splitUsesAccountFull();
+  const showSettled = !!state.editingExpenseId && !fullMode;
+  let settledHTML = '';
+  if(showSettled){
+    settledHTML = `
       <p class="field-label" style="margin:14px 0 4px;">STATUS</p>
       <button type="button" class="pay-chip" id="split-settled-toggle" style="width:100%;justify-content:center;background:${state.splitSettled?'var(--mint)':'var(--surface)'};color:${state.splitSettled?'white':'var(--ink)'}">
         ${state.splitSettled ? '✓ Settled' : 'Mark as settled'}
-      </button>` : '';
+      </button>`;
+  } else if(fullMode){
+    settledHTML = buildSplitReceiptsHTML();
+  }
   area.innerHTML=`
     <div class="warranty-card">
       <p class="field-label" style="margin:0 0 4px;">TOTAL BILL</p>
@@ -8637,6 +8698,7 @@ function renderSplitArea(){
       renderSplitArea();
     };
   }
+  if(fullMode) wireSplitReceiptHandlers();
   document.getElementById('split-remove-btn').onclick=()=>{
     state.splitEnabled=false; state.splitTotal=null; state.splitPeople=null; state.splitWith=''; state.splitShareManual=false; state.splitSettled=false;
     renderSplitArea();
@@ -8910,6 +8972,166 @@ async function deleteRefundEntry(id){
   await refreshAllExpenseViews();
   toast('Refund deleted');
 }
+/* ============================== SPLIT REPAYMENTS (v3.59) ==============================
+   Models the real-world flow of a shared bill: the card/bank is charged the FULL amount
+   (new-style split: expense.splitAccountFull===true), only your share (expense.amount)
+   counts toward budgets/insights, and each time someone pays you back you record a
+   'splitreceipt' entry (splitOf = the expense id) against the account it landed in.
+   Receipts affect ONLY account balances. Settled status for new-style splits is derived
+   from received >= owed, never toggled by hand. expense.splitReceived is a cached total
+   kept in sync by syncSplitReceiptTotals() so the List can show pending amounts without
+   joining; receipts can only be deleted from the original's Split panel to keep it coherent.
+   Old splits (no splitAccountFull flag) are untouched by design. */
+let splitReceiptSaveInFlight=false;
+function splitUsesAccountFull(){
+  const ex=state.editingExpense;
+  if(ex && ex.splitTotal!=null) return !!ex.splitAccountFull; // an already-saved split keeps whichever model it was created under
+  return state.accountsEnabled && !!state.selectedAccountId;  // new split: only meaningful when there's an account to charge
+}
+function splitReceivedTotal(){
+  return Math.round(state.splitReceiptsForEditingExpense.reduce((s,r)=>s+Number(r.amount),0)*100)/100;
+}
+function splitRemainingOwed(){
+  const o=state.editingExpense;
+  if(!o || o.splitTotal==null) return 0;
+  return Math.max(0, Math.round((Number(o.splitTotal)-Number(o.amount)-splitReceivedTotal())*100)/100);
+}
+function resolveReceiptAccountId(){
+  if(state.newSplitReceiptAccountId!=null) return state.newSplitReceiptAccountId;
+  const last=Store.get('pt_last_receipt_account');
+  let pick;
+  if(last==='none') pick='none';
+  else if(last && state.accounts.find(a=>a.id===last)) pick=last;
+  else { const sv=state.accounts.find(a=>a.type!=='cc') || state.accounts[0]; pick=sv ? sv.id : 'none'; }
+  state.newSplitReceiptAccountId=pick;
+  return pick;
+}
+function buildSplitReceiptsHTML(){
+  const orig=state.editingExpense;
+  const hint='<p class="empty-hint" style="padding:10px 0 0;text-align:left;">The linked account is charged the full bill, but only your share counts toward budgets and insights.</p>';
+  if(!state.editingExpenseId || !orig || orig.splitTotal==null){
+    return hint + '<p class="empty-hint" style="padding:6px 0 0;text-align:left;">Save this split first, then open it again to record each payment you receive.</p>';
+  }
+  const receipts=state.splitReceiptsForEditingExpense.slice().sort((a,b)=>b.date.localeCompare(a.date) || (b.createdAt-a.createdAt));
+  const owed=Math.max(0, Number(orig.splitTotal)-Number(orig.amount));
+  const received=splitReceivedTotal();
+  const remaining=splitRemainingOwed();
+  const rowsHTML = receipts.length ? `<div class="attach-preview-list" style="margin-top:10px;">${receipts.map(r=>{
+      const acct=state.accounts.find(a=>a.id===r.accountId);
+      return `
+        <div class="attach-preview">
+          <div class="attach-preview-icon">🤝</div>
+          <div class="attach-preview-info"><p>${formatINR(r.amount)}</p><span>${esc(formatGroupLabel(r.date))} · ${acct?esc(acct.name):'No account'}</span></div>
+          <button type="button" class="attach-icon-btn" data-splitrecdel="${r.id}">🗑️</button>
+        </div>`;
+    }).join('')}</div>` : '';
+  const statusHTML=`<p class="field-label" style="margin:14px 0 4px;">RECEIVED ${esc(formatINR(received))} OF ${esc(formatINR(owed))}</p>`;
+  if(remaining<=0.005){
+    return hint + statusHTML + rowsHTML + '<div class="pay-chip" style="width:100%;justify-content:center;background:var(--mint);color:white;margin-top:8px;">✓ Settled</div>';
+  }
+  const selAcct=resolveReceiptAccountId();
+  const acctChips=state.accounts.map(a=>{
+    const sel=selAcct===a.id;
+    return `<button type="button" class="pay-chip" data-splitrecacct="${a.id}" style="background:${sel?'var(--grape)':'var(--surface)'};color:${sel?'white':'var(--ink)'}"><span>${a.type==='cc'?'💳':'🏦'}</span>${esc(a.name)}</button>`;
+  }).join('') + `<button type="button" class="pay-chip" data-splitrecacct="none" style="background:${selAcct==='none'?'var(--grape)':'var(--surface)'};color:${selAcct==='none'?'white':'var(--ink)'}">💵 No account (cash)</button>`;
+  return hint + statusHTML + rowsHTML + `
+      <p class="field-label" style="margin:14px 0 4px;">PAYMENT RECEIVED</p>
+      <input id="split-rec-amount" type="number" inputmode="decimal" class="sheet-input" placeholder="${remaining}" min="0" step="0.01" value="${state.newSplitReceiptAmount!=null?state.newSplitReceiptAmount:''}">
+      <div class="pay-row" style="margin-top:8px;"><button type="button" class="pay-chip" id="split-rec-full">Full ${esc(formatINR(remaining))}</button></div>
+      <p class="field-label" style="margin:10px 0 4px;">DATE</p>
+      <input id="split-rec-date" type="date" class="date-input" value="${state.newSplitReceiptDate||todayISO()}">
+      <p class="field-label" style="margin:10px 0 4px;">LANDED IN</p>
+      <div class="pay-row" style="flex-wrap:wrap;gap:8px;">${acctChips}</div>
+      <button type="button" class="save-btn" id="split-rec-add-btn" style="margin-top:10px;padding:12px;font-size:13px;">+ Add payment</button>`;
+}
+function wireSplitReceiptHandlers(){
+  const area=document.getElementById('add-split-area');
+  if(!area) return;
+  area.querySelectorAll('[data-splitrecdel]').forEach(b=>{ b.onclick=()=>deleteSplitReceiptEntry(b.dataset.splitrecdel); });
+  area.querySelectorAll('[data-splitrecacct]').forEach(b=>{ b.onclick=()=>{ state.newSplitReceiptAccountId=b.dataset.splitrecacct; renderSplitArea(); }; });
+  const amt=document.getElementById('split-rec-amount');
+  if(amt) amt.addEventListener('input', e=>{ state.newSplitReceiptAmount = e.target.value!=='' ? parseFloat(e.target.value) : null; });
+  const dt=document.getElementById('split-rec-date');
+  if(dt) dt.addEventListener('change', e=>{ state.newSplitReceiptDate = e.target.value || todayISO(); });
+  const full=document.getElementById('split-rec-full');
+  if(full) full.onclick=()=>{ state.newSplitReceiptAmount=splitRemainingOwed(); renderSplitArea(); };
+  const add=document.getElementById('split-rec-add-btn');
+  if(add) add.onclick=saveSplitReceiptEntry;
+}
+// Keeps the original expense's cached received total + derived settled flag current,
+// using the SAVED record's own numbers (the panel is relative to the saved split).
+async function syncSplitReceiptTotals(){
+  const orig=state.editingExpense;
+  if(!orig) return;
+  const received=splitReceivedTotal();
+  const owed=Math.max(0, Number(orig.splitTotal)-Number(orig.amount));
+  orig.splitReceived=received;
+  orig.splitSettled = received >= owed-0.005;
+  state.splitSettled=orig.splitSettled;
+  await DB.addExpense(orig);
+}
+async function createSplitReceiptRecord(original, amount, dateISO, accountId){
+  const rec={
+    id:genId(), type:'splitreceipt', amount,
+    splitOf:original.id,
+    categoryId:original.categoryId||null,
+    accountId:(accountId && accountId!=='none') ? accountId : null,
+    date:dateISO||todayISO(), note:'', createdAt:Date.now(),
+  };
+  await DB.addExpense(rec);
+  state.splitReceiptsForEditingExpense.push(rec);
+  await syncSplitReceiptTotals();
+  if(accountId) Store.set('pt_last_receipt_account', accountId);
+  return rec;
+}
+async function saveSplitReceiptEntry(){
+  if(splitReceiptSaveInFlight) return;
+  const amount=state.newSplitReceiptAmount;
+  if(!amount || amount<=0){ toast('Enter the amount you received'); return; }
+  const original=state.editingExpense;
+  if(!original || original.splitTotal==null){ toast('Save the split first'); return; }
+  const remaining=splitRemainingOwed();
+  if(amount>remaining+0.005){ toast(`Only ${formatINR(remaining)} is still owed`); return; }
+  splitReceiptSaveInFlight=true;
+  const btn=document.getElementById('split-rec-add-btn');
+  if(btn){ btn.disabled=true; btn.style.opacity='0.6'; }
+  try{
+    await createSplitReceiptRecord(original, amount, state.newSplitReceiptDate||todayISO(), resolveReceiptAccountId());
+    state.newSplitReceiptAmount=null;
+    state.newSplitReceiptDate=todayISO();
+    renderSplitArea();
+    renderOptRow();
+    await refreshAllExpenseViews();
+    toast(splitRemainingOwed()<=0.005 ? 'Payment added — split settled ✓' : 'Payment added');
+  } finally {
+    splitReceiptSaveInFlight=false;
+  }
+}
+// Safety net, same lesson as v3.55's refund fix: a payment typed but never submitted via
+// "+ Add payment" must not be silently dropped when the main Save button is tapped instead.
+async function flushPendingSplitReceipt(){
+  if(splitReceiptSaveInFlight) return false;
+  const amount=state.newSplitReceiptAmount;
+  const orig=state.editingExpense;
+  if(!amount || amount<=0 || !orig) return false;
+  splitReceiptSaveInFlight=true;
+  try{
+    await createSplitReceiptRecord(orig, amount, state.newSplitReceiptDate||todayISO(), resolveReceiptAccountId());
+    state.newSplitReceiptAmount=null;
+    return true;
+  } finally {
+    splitReceiptSaveInFlight=false;
+  }
+}
+async function deleteSplitReceiptEntry(id){
+  await DB.deleteExpense(id);
+  state.splitReceiptsForEditingExpense=state.splitReceiptsForEditingExpense.filter(r=>r.id!==id);
+  await syncSplitReceiptTotals();
+  renderSplitArea();
+  renderOptRow();
+  await refreshAllExpenseViews();
+  toast('Payment deleted');
+}
 // ---- Duplicate-expense soft hint (v3.28) ----
 // Live, informational only — never blocks Save. Fires on amount/category/date
 // change while in expense mode. Debounced since it's a DB read on every
@@ -9004,6 +9226,11 @@ async function openAddScreen(existing){
   state.refundsForEditingExpense = (existing && isExpenseEntry(existing)) ? await getRefundsByExpenseId(existing.id) : [];
   state.newRefundAmount = null;
   state.newRefundDate = todayISO();
+  // Split repayments (v3.59): only a saved split can have them; fetched fresh every open.
+  state.splitReceiptsForEditingExpense = (existing && isExpenseEntry(existing) && existing.splitTotal!=null) ? await getSplitReceiptsByExpenseId(existing.id) : [];
+  state.newSplitReceiptAmount = null;
+  state.newSplitReceiptDate = todayISO();
+  state.newSplitReceiptAccountId = null;
 
   const isIncome = state.addMode === 'income';
   document.getElementById('add-delete-btn').classList.toggle('hidden', !existing);
@@ -9088,6 +9315,24 @@ async function saveExpense(){
   const isEdit=!!state.editingExpenseId;
   const id=isEdit ? state.editingExpenseId : genId();
 
+  // Split repayments (v3.59) — all validation first (nothing is written before these
+  // can bail out), then flush any typed-but-unsubmitted payment BEFORE the expense itself
+  // is rebuilt/saved so the received total below includes it.
+  const splitFull = state.splitEnabled && splitUsesAccountFull();
+  if(isEdit && state.splitReceiptsForEditingExpense.length>0 && !state.splitEnabled){
+    toast('Delete this expense\u2019s split payments before turning split off'); return;
+  }
+  let receiptFlushed=false;
+  if(isEdit && splitFull && state.editingExpense && state.editingExpense.splitTotal!=null){
+    const owedNew=state.splitTotal-amount;
+    const alreadyReceived=splitReceivedTotal();
+    const pend=state.newSplitReceiptAmount;
+    if(alreadyReceived>owedNew+0.005){ toast('Payments already received are more than others now owe'); return; }
+    if(pend>0 && pend>owedNew-alreadyReceived+0.005){ toast('That payment is more than what\u2019s still owed'); return; }
+    if(pend>0) receiptFlushed=await flushPendingSplitReceipt();
+  }
+  const receivedTotal=splitReceivedTotal();
+
   // Attachments removed this session are deleted now; anything kept stays
   // as-is; anything newly picked gets saved fresh — ids are generated
   // client-side, so the expense only needs a single write.
@@ -9163,7 +9408,8 @@ async function saveExpense(){
     warrantyDurationMonths: state.warrantyEnabled ? state.warrantyDurationMonths : null,
     splitTotal: state.splitEnabled ? state.splitTotal : null,
     splitWith: state.splitEnabled ? (state.splitWith||'').trim() : '',
-    splitSettled: state.splitEnabled ? state.splitSettled : false,
+    splitSettled: !state.splitEnabled ? false : (splitFull ? (receivedTotal >= (state.splitTotal-amount)-0.005) : state.splitSettled),
+    ...(splitFull ? { splitAccountFull:true, splitReceived:receivedTotal } : {}),
     excludeFromForecast: state.excludeFromForecast,
     createdAt: isEdit ? (state.editingExpense ? state.editingExpense.createdAt : Date.now()) : Date.now(),
   };
@@ -9204,13 +9450,13 @@ async function saveExpense(){
       document.getElementById('acct-addpm-sub').textContent=`This payment method isn't linked to ${acct.name} yet. Add it so it appears automatically next time?`;
       document.getElementById('acct-addpm-overlay').classList.add('show');
       // Don't wait — return now so the toast and navigation happen immediately
-      toast((isEdit ? 'Expense updated ✓' : 'Expense saved ✓') + (refundFlushed ? ' · Refund added' : ''));
+      toast((isEdit ? 'Expense updated ✓' : 'Expense saved ✓') + (refundFlushed ? ' · Refund added' : '') + (receiptFlushed ? ' · Payment recorded' : ''));
       goToReturnScreen();
       return;
     }
   }
 
-  toast((isEdit ? 'Expense updated ✓' : 'Expense saved ✓') + (refundFlushed ? ' · Refund added' : ''));
+  toast((isEdit ? 'Expense updated ✓' : 'Expense saved ✓') + (refundFlushed ? ' · Refund added' : '') + (receiptFlushed ? ' · Payment recorded' : ''));
   goToReturnScreen();
 }
 
@@ -9710,9 +9956,13 @@ document.getElementById('bulkdelete-confirm-cancel-btn').addEventListener('click
 document.getElementById('bulkdelete-confirm-overlay').addEventListener('click', (e) => {
   if(e.target.id==='bulkdelete-confirm-overlay') closeBulkDeleteConfirm();
 });
-document.getElementById('bulkdelete-confirm-btn').addEventListener('click', () => {
-  const batch=state.bdPendingBatch;
+document.getElementById('bulkdelete-confirm-btn').addEventListener('click', async () => {
+  let batch=state.bdPendingBatch;
   closeBulkDeleteConfirm();
+  // Split repayments (v3.59) belong to their expense — never leave them orphaned.
+  const batchIds=new Set(batch.map(e=>e.id));
+  const orphanReceipts=(await DB.getExpensesByDateRange('0000-01-01','9999-12-31')).filter(e=>!pendingDeletes[e.id] && isSplitReceiptEntry(e) && batchIds.has(e.splitOf));
+  if(orphanReceipts.length) batch=[...batch, ...orphanReceipts];
   deleteExpensesWithUndo(batch, {
     onChange: () => { refreshAllExpenseViews(); showScreen('settings-screen'); },
     onUndo: refreshAllExpenseViews,
@@ -10126,4 +10376,3 @@ init();
 </script>
 </body>
 </html>
-
