@@ -6,6 +6,19 @@ Android-installable PWA. Single `index.html`, vanilla JS/CSS, IndexedDB, no fram
 
 ## 1. What's built (all device-confirmed unless noted)
 
+**Split repayments — account charged full bill + recorded settlements (v3.59, 2026-12-09, NOT device-tested yet — Playwright-verified only):** Krishna's scenario: ₹400 on a credit card, ₹160 his share. Previously the card was charged only ₹160 (balance short by ₹240 forever) and "Mark as settled" only flipped a flag, so when colleagues paid ₹240 into savings, savings was also short by ₹240 — fixable only via piles of reconciliation entries. Decisions (Krishna's, option 1): charge the account the full bill; settlement = recorded repayments; partial payments allowed; old splits left alone.
+
+- **New-style split flag:** `expense.splitAccountFull:true` (+ cached `splitReceived`). Set only when the split has an account (`splitUsesAccountFull()`: a saved split keeps its original model; a new/converted split is new-style iff accounts are enabled and an account is selected). `computeAccountBalance` charges `splitTotal` instead of `amount` for flagged expenses; `amount` (your share) still drives budgets/insights/forecast untouched. Old splits (no flag) behave exactly as before, incl. the manual Mark-as-settled toggle.
+- **Repayment entries:** `{type:'splitreceipt', splitOf, amount, accountId|null, categoryId (copied), date, createdAt}`, guard `isSplitReceiptEntry`. They affect ONLY `computeAccountBalance` (savings +, card −, same direction as income) — excluded from income/expense/insights/budgets/forecast by construction (not expense/income/refund). `accountId:null` = cash / no account (counts toward settling, moves no balance).
+- **UI:** the Split panel (Add/Edit) for a saved new-style split shows received-of-owed, the repayment list (🗑️ delete), and a form (amount + "Full ₹X" chip, date, landing account chips, "+ Add payment"). Settled is derived (`received >= owed`) and persisted on the expense by `syncSplitReceiptTotals()`. Over-collecting is blocked. Receipts appear in Home Recent and List (🤝, no delete/swipe — deletion only from the original's panel so the cached `splitReceived`/`splitSettled` stay coherent); tapping opens the original (reuses the `data-refundof` hook). List split filter's pending amount and subtitle now account for `splitReceived`.
+- **Safety nets:** typed-but-unsubmitted payment is flushed on main Save (same lesson as v3.55; validated before anything is written, flushed before the expense is rebuilt). Save is blocked if split is turned off while payments exist, or if edited amounts leave received > owed.
+- **Cascades:** deleting the expense deletes its repayments (cascade-confirm text lists refunds and/or split payments); bulk delete-by-age also takes linked repayments; Bulk assign accounts excludes receipts.
+- **New localStorage key:** `pt_last_receipt_account` (last landing account chosen, or `'none'`).
+- **Known limits:** a split with no account (or accounts disabled) stays old-style; repayments recorded before saving a converted split aren't possible (panel asks to save first); Payment-method insights are unaffected (still share-based).
+
+---
+
+
 **Transfer FROM a credit card (cash advance) computed backwards — fixed (v3.58, 2026-09-13, NOT device-tested yet — Playwright-verified only):** Krishna reported a transfer from his credit card into his bank account *reduced* the card's outstanding instead of increasing it — confirmed a real cash advance, not a misdirected bill payment.
 
 - **Root cause:** `computeAccountBalance`'s transfer handling special-cased credit cards on the "to" side (`isCc ? -amount : amount`, so a payment correctly reduces outstanding) but never on the "from" side — it always did a flat `balance -= amount`, correct for savings ("money left") but backwards for a CC, where a balance going down means *less* owed. Subtracting from a CC's "from" balance therefore reduced what Krishna owed, exactly the opposite of a cash advance actually increasing it — and the receiving savings account also went up, so both sides moved in the direction that inflates net worth.
@@ -350,6 +363,7 @@ Type guards — apply consistently, income and transfers must never reach budget
 | `pt_drive_last_error_at` | timestamp (ms) of the last failed backup attempt, shown in the Settings row when a failure is active |
 | `pt_user_name` | optional display name shown in the Home greeting (Settings → Profile); per-device, not synced |
 | `pt_theme` | selected theme id (`'original'`\|`'coastal'`\|`'forest'`\|`'midnight'`\|`'sunset'`\|`'blush'`\|`'slate'`\|`'citrus'`); per-device, not synced |
+| `pt_last_receipt_account` | id of the account last chosen for a split repayment, or `'none'` for cash |
 
 ---
 

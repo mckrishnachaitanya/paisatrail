@@ -1,6 +1,17 @@
 {
-  "version": "3.58",
+  "version": "3.59",
   "releaseNotes": [
+    {
+      "version": "3.59",
+      "date": "2026-12-09",
+      "highlights": [
+        "Split expenses now match what really happened with your money: when a split expense is tied to an account, the card or bank account is charged the FULL bill (e.g. \u20b9400), while only your share (e.g. \u20b9160) still counts toward budgets, insights and forecasts.",
+        "New: record each payment you get back. Open a split expense, scroll to the Split panel, and add the amount, date and the account it landed in \u2014 savings goes up (or card outstanding goes down) by exactly that amount. Partial payments are fine; add them as they trickle in.",
+        "A split is marked Settled automatically once everyone has paid back in full \u2014 no more manual \u0027Mark as settled\u0027 for these. Paid in cash? Pick \u0027No account (cash)\u0027 and it counts toward settling without touching any balance.",
+        "Splits you logged before this update are left exactly as they were (they keep charging only your share and keep the manual settle button), so nothing you have already reconciled shifts.",
+        "Split repayments show in your Home and List views with a \ud83e\udd1d icon; tap one to jump to the original expense. Deleting the expense deletes its repayments too."
+      ]
+    },
     {
       "version": "3.58",
       "date": "2026-09-13",
@@ -580,7 +591,7 @@
       "id": "split",
       "icon": "✂️",
       "title": "Split expenses",
-      "body": "When you split a bill with someone, log the full amount and how many ways it's split — the app works out your share automatically, and that share is what counts toward your budgets and totals. Mark it as settled once everyone's paid up."
+      "body": "When you split a bill with someone, log the full amount and how many ways it's split — the app works out your share automatically, and that share is what counts toward your budgets and totals. If the split is tied to an account, that account is charged the full bill — record each payment you get back (partial payments are fine, and you choose which account it landed in) and the split settles itself once everyone has paid. Older splits keep the manual \u0027Mark as settled\u0027 button."
     },
     {
       "id": "refund",
