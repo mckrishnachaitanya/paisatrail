@@ -734,6 +734,10 @@ body.inc-revealed .minc-mask{display:none;}
           <span class="cashflow-label cashflow-net-label">Net</span>
           <span class="cashflow-amount" id="home-net-total">₹0</span>
         </div>
+        <div class="cashflow-row hidden" id="home-unrecorded-row" style="cursor:pointer;margin-top:2px;">
+          <span class="cashflow-label" style="font-size:12px;">Net includes unrecorded</span>
+          <span class="cashflow-amount" id="home-unrecorded-amount" style="font-size:13px;"></span>
+        </div>
         <p class="spend-count" id="home-count">0 expenses this cycle</p>
       </div>
       <div class="perforation">
@@ -3435,7 +3439,10 @@ async function renderHomeOverviewPanel(prefetched){
   // as negative spend on the cashflow card.
   const expenseTotal=Math.max(0, expenses.reduce((s,e)=>s+Number(e.amount),0) - refundTotal);
   const incomeTotal=incomes.reduce((s,e)=>s+Number(e.amount),0);
-  const net=incomeTotal - expenseTotal;
+  // v3.60: balance updates made this cycle (reconciliation entries) are folded
+  // into Net only — Expenses/Income/donut stay transaction-based.
+  const reconNet=reconNetOf(source);
+  const net=incomeTotal - expenseTotal + reconNet;
 
   // Zero goes through the mask too — the old '+₹0' shortcut leaked the
   // "no income logged yet" state even while income was hidden.
@@ -3446,6 +3453,15 @@ async function renderHomeOverviewPanel(prefetched){
   // revealed representation (masked shows a plain ₹••••••, as before).
   netEl.innerHTML = maskIncomeHTML((net>=0?'+':'-')+formatINR(Math.abs(net)));
   netEl.style.color = net>=0 ? '#7FFFEC' : '#FFB4B4';
+  const unrecRow=document.getElementById('home-unrecorded-row');
+  const unrecAmt=document.getElementById('home-unrecorded-amount');
+  const hasUnrec=Math.abs(reconNet)>=0.005;
+  unrecRow.classList.toggle('hidden', !hasUnrec);
+  if(hasUnrec){
+    // Masked like Net — a positive gap is effectively unlogged income.
+    unrecAmt.innerHTML = maskIncomeHTML((reconNet>=0?'+':'-')+formatINR(Math.abs(reconNet)));
+    unrecAmt.style.color = reconNet>=0 ? '#7FFFEC' : '#FFB4B4';
+  }
   // Label: if cycle day is 1, show familiar "June 2026"; otherwise show the cycle range
   const cycleDay=getCycleDay();
   const monthLabel = cycleDay===1
@@ -6526,12 +6542,14 @@ async function getIncomeTotalForPeriod(startISO, endISO){
 async function getTrailingSavingsRate(){
   const bounds=[cyclesAgoBounds(1), cyclesAgoBounds(2), cyclesAgoBounds(3)];
   const perCycle=await Promise.all(bounds.map(async b=>{
-    const all=(await DB.getExpensesByDateRange(b.startISO,b.endISO)).filter(e=>!pendingDeletes[e.id] && !isReconEntry(e));
+    const raw=(await DB.getExpensesByDateRange(b.startISO,b.endISO)).filter(e=>!pendingDeletes[e.id]);
+    const all=raw.filter(e=>!isReconEntry(e));
     if(all.length===0) return null;
+    const reconNet=reconNetOf(raw); // v3.60: balance updates count toward real savings
     const income=all.filter(isIncomeEntry).reduce((s,e)=>s+Number(e.amount),0);
     const expense=all.filter(isExpenseEntry).reduce((s,e)=>s+Number(e.amount),0);
     const refund=all.filter(isRefundEntry).reduce((s,e)=>s+Number(e.amount),0);
-    return income + refund - expense;
+    return income + refund - expense + reconNet;
   }));
   const active=perCycle.filter(n=>n!==null);
   if(active.length===0) return null;
@@ -6564,7 +6582,8 @@ async function computeCurrentCycleProjectedSavings(prefetched){
   const estimatedOther = dailyOtherRate!=null ? dailyOtherRate*remainingDays : 0;
   const projectedExpenseTotal=spentSoFar+recurringTotal+estimatedOther;
 
-  return projectedIncome-projectedExpenseTotal;
+  const reconNet=await getReconNetForPeriod(bounds.startISO, today, prefetched); // v3.60
+  return projectedIncome-projectedExpenseTotal+reconNet;
 }
 async function renderSavingsPaceCard(prefetched){
   const row=document.getElementById('savings-pace-row');
@@ -6755,7 +6774,14 @@ async function renderHomeForecastPanel(prefetched){
   const { total:recurringTotal, items:upcoming } = projectRecurringTotal(windowEndISO);
   const { rate:dailyOtherRate, excludedTotal, excludedCount, reconExcludedTotal, reconExcludedCount } = await estimateDailyOtherSpend(state.forecastLookbackDays, prefetched);
   const estimatedOther = dailyOtherRate!=null ? dailyOtherRate*remainingDays : null;
-  const projectedTotal = spentSoFar + recurringTotal + (estimatedOther || 0);
+  // v3.60: month window only (the rolling window is forward-looking). A net
+  // negative balance-update gap is real unlogged SPENDING, so it joins projected
+  // spend; a net positive gap is unlogged INCOME, so it joins projected income
+  // below. Either way projected savings = income - spend picks it up exactly once.
+  const reconNet = isMonth ? await getReconNetForPeriod(cycleBounds(today).startISO, today, prefetched) : 0;
+  const unrecordedSpend = reconNet<0 ? -reconNet : 0;
+  const unrecordedIncome = reconNet>0 ? reconNet : 0;
+  const projectedTotal = spentSoFar + recurringTotal + (estimatedOther || 0) + unrecordedSpend;
 
   document.getElementById('forecast-total-label').textContent = isMonth ? 'Projected total this month' : 'Projected total, next 30 days';
   document.getElementById('forecast-total').textContent = formatINR(projectedTotal);
@@ -6766,6 +6792,9 @@ async function renderHomeForecastPanel(prefetched){
   }
   breakdown.insertAdjacentHTML('beforeend', `<div class="legend-row"><span>Recurring still due</span><span>${formatINR(recurringTotal)}</span></div>`);
   breakdown.insertAdjacentHTML('beforeend', `<div class="legend-row"><span>Estimated other spending</span><span>${estimatedOther!=null ? '~'+formatINR(estimatedOther) : `Not enough history yet (last ${state.forecastLookbackDays} days)`}</span></div>`);
+  if(unrecordedSpend>0){
+    breakdown.insertAdjacentHTML('beforeend', `<div class="legend-row"><span>Unrecorded spending (balance updates)</span><span>${formatINR(unrecordedSpend)}</span></div>`);
+  }
   if(excludedCount>0){
     breakdown.insertAdjacentHTML('beforeend', `<div class="legend-row"><span>Excluded as one-time</span><span>${formatINR(excludedTotal)} · ${excludedCount} expense${excludedCount===1?'':'s'}</span></div>`);
   }
@@ -6839,7 +6868,7 @@ async function renderHomeForecastPanel(prefetched){
       incomeLoggedSoFar=todaysIncome.reduce((s,e)=>s+Number(e.amount),0);
     }
 
-    const projectedIncome=projectedRecurringIncome+incomeLoggedSoFar;
+    const projectedIncome=projectedRecurringIncome+incomeLoggedSoFar+unrecordedIncome;
     const projectedSavings=projectedIncome-projectedTotal;
     const savingsColor=projectedSavings>=0 ? 'var(--mint)' : 'var(--coral)';
 
@@ -6855,6 +6884,13 @@ async function renderHomeForecastPanel(prefetched){
         `<div class="legend-row" style="color:rgba(255,255,255,0.6);font-size:12px;">
           <span style="padding-left:10px;">└ ${isMonth ? 'Logged so far' : 'Logged today'}</span>
           <span>${maskIncomeHTML(formatINR(incomeLoggedSoFar))}</span>
+        </div>`);
+    }
+    if(unrecordedIncome>0){
+      savingsBreakdown.insertAdjacentHTML('beforeend',
+        `<div class="legend-row" style="color:rgba(255,255,255,0.6);font-size:12px;">
+          <span style="padding-left:10px;">└ Unrecorded (balance updates)</span>
+          <span>${maskIncomeHTML(formatINR(unrecordedIncome))}</span>
         </div>`);
     }
     if(projectedRecurringIncome>0){
@@ -8319,6 +8355,20 @@ function isTransferEntry(e){ return e.type==='transfer'; }
 // real activity they represent) and their nature is unknowable. Analytics filters
 // add `&& !isReconEntry(e)`; balance/list code does not.
 function isReconEntry(e){ return !!e.isReconciliation; }
+// Unrecorded net (v3.60): the signed net effect of balance-adjustment entries,
+// income-type = +, expense-type = -. The entry type was already chosen at
+// creation so that this sign is the real-wealth effect for BOTH savings and
+// credit-card accounts (see createReconciliationEntry), so no per-account-type
+// branching is needed here. Used ONLY by net-style figures (Overview Net,
+// Forecast projected savings/total, Savings Pace) — never by category/budget/
+// insight breakdowns, which need to know WHAT the money was spent on.
+function reconNetOf(entries){
+  return entries.reduce((s,e)=> (isReconEntry(e) && !pendingDeletes[e.id]) ? s + (isIncomeEntry(e)?1:-1)*Number(e.amount) : s, 0);
+}
+async function getReconNetForPeriod(startISO, endISO, prefetched){
+  const source = prefetched ? sliceByDateRange(prefetched, startISO, endISO) : await DB.getExpensesByDateRange(startISO, endISO);
+  return reconNetOf(source);
+}
 // Refund entries (v3.42): a small linked entry recording money returned from a
 // cancelled/returned purchase. Distinct from expense/income/transfer/recon —
 // see the dedicated "Refund" section below for the full model.
@@ -9890,6 +9940,7 @@ function updateEyeButtons(){
   });
 });
 document.getElementById('forecast-income-nudge').addEventListener('click', openRecurringScreen);
+document.getElementById('home-unrecorded-row').addEventListener('click', ()=> toast('From balance updates not logged as transactions', 3200));
 document.getElementById('stats-accounts-btn').addEventListener('click', openAccountsViewSheet);
 document.getElementById('settings-biometric-row').addEventListener('click', async ()=>{
   if(isBioEnabled()){

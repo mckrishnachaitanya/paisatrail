@@ -6,6 +6,20 @@ Android-installable PWA. Single `index.html`, vanilla JS/CSS, IndexedDB, no fram
 
 ## 1. What's built (all device-confirmed unless noted)
 
+**Unrecorded net — balance updates now flow into Overview Net, Forecast and Savings Pace (v3.60, 2026-12-18, NOT device-tested yet — Playwright-verified only):** Krishna skipped logging for 2 days, then updated all account balances; Forecast/Overview still looked wrong because reconciliation (⚖️) entries were excluded from every cashflow figure. Decision (Krishna's): the adjustment is the event, no balance polling — fold the *net* of reconciliation entries into net-style figures only.
+
+- **Helpers:** `reconNetOf(entries)` (income-type recon = +, expense-type = −; the entry type was already chosen in `createReconciliationEntry` so this sign is the real-wealth effect for BOTH savings and cc — no per-account-type branching) and `getReconNetForPeriod(startISO,endISO,prefetched)`. Both next to `isReconEntry`.
+- **Overview:** `net = income − expenses + reconNet`. Income, Expenses, donut, legend, Recent unchanged. New `#home-unrecorded-row` ("Net includes unrecorded", hidden at 0, **masked via `maskIncomeHTML`** like Net per the standing income rule; tap = explanatory toast).
+- **Forecast (month window only; rolling 30-day is forward-looking so untouched):** net-negative gap = unlogged SPENDING → added to `projectedTotal` + breakdown row "Unrecorded spending (balance updates)"; net-positive gap = unlogged INCOME → added to `projectedIncome` + masked "└ Unrecorded" line. Each side counted once, so savings = income − spend never double-counts.
+- **Savings Pace:** `getTrailingSavingsRate` per-cycle value now `income + refund − expense + reconNet` (activity gate still on non-recon entries); `computeCurrentCycleProjectedSavings` adds the cycle's `reconNet`.
+- **Deliberately unchanged:** budgets, Insights (all views), Trend, cycle summary, category totals, Forecast's estimated-other average (recon still excluded there; the existing "Excluded as balance adjustment" line may therefore show the same entry alongside the new Unrecorded line — different purposes), account balances.
+- **Known limit:** a recon entry is dated the day it was made, so a gap belonging to the previous cycle lands in the current one. If the user later backfills the real transactions, they should delete the adjustment first (or the gap is counted twice).
+- **Verified (Playwright):** Net/unrecorded row with −500 and +200 gaps, Expenses unchanged; Forecast total +500 and savings −500 vs baseline; positive gap → income line, savings +300; category totals unaffected; trailing savings = 5000−1000−400 = 3600; zero page errors.
+- **Release note for `app-guide.json` (file was not in the project this session — add by hand, newest first):** version `3.60`, highlight: "Balance updates now count: Net and Forecast include the gap from days you didn't log."
+
+---
+
+
 **Split repayments — account charged full bill + recorded settlements (v3.59, 2026-12-09, NOT device-tested yet — Playwright-verified only):** Krishna's scenario: ₹400 on a credit card, ₹160 his share. Previously the card was charged only ₹160 (balance short by ₹240 forever) and "Mark as settled" only flipped a flag, so when colleagues paid ₹240 into savings, savings was also short by ₹240 — fixable only via piles of reconciliation entries. Decisions (Krishna's, option 1): charge the account the full bill; settlement = recorded repayments; partial payments allowed; old splits left alone.
 
 - **New-style split flag:** `expense.splitAccountFull:true` (+ cached `splitReceived`). Set only when the split has an account (`splitUsesAccountFull()`: a saved split keeps its original model; a new/converted split is new-style iff accounts are enabled and an account is selected). `computeAccountBalance` charges `splitTotal` instead of `amount` for flagged expenses; `amount` (your share) still drives budgets/insights/forecast untouched. Old splits (no flag) behave exactly as before, incl. the manual Mark-as-settled toggle.
